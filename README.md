@@ -25,6 +25,8 @@
 
 ### Android：认证后安装表盘
 
+选择 `.bin` / `.face` 表盘文件后，安装区域会读取并显示原始表盘 ID；可编辑为 1–32 位数字，点击安装时只修改上传数据，不会改写原文件。`.rpk` 快应用不显示表盘 ID 编辑项。
+
 <img src="docs/screenshots/android-authenticated.jpg" alt="Android 端认证后安装表盘页面" width="360">
 
 > 截图中的 MAC 地址和 authkey 已脱敏。

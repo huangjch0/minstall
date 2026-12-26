@@ -142,19 +142,10 @@ pub async fn clear_saved_authkey() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn install_watchface(
-    app: AppHandle,
-    state: State<'_, SharedManager>,
-    bin_path: String,
-) -> Result<watchface::PushOutcome, String> {
-    let mut mgr = state.inner().lock().await;
-    let session = mgr.session().map_err(|e| e.to_string())?;
-    let mut seq = mgr.seq();
-    let stream = mgr.stream_mut().map_err(|e| e.to_string())?;
-    // 读取表盘字节：Android 走 JNI（SAF 持久授权 URI 或路径），Linux 直接 fs::read
+pub async fn inspect_watchface(bin_path: String) -> Result<String, String> {
     #[cfg(target_os = "android")]
     let data = {
-        let name = bin_path.clone();
+        let name = bin_path;
         tokio::task::spawn_blocking(move || crate::ble::file_picker_android::read_bytes(&name))
             .await
             .map_err(|e| format!("读取表盘任务失败: {e}"))?
@@ -162,6 +153,34 @@ pub async fn install_watchface(
     };
     #[cfg(not(target_os = "android"))]
     let data = std::fs::read(&bin_path).map_err(|e| format!("读取表盘文件失败: {e}"))?;
+    watchface::parse_watchface_id(&data).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn install_watchface(
+    app: AppHandle,
+    state: State<'_, SharedManager>,
+    bin_path: String,
+    watchface_id: Option<String>,
+) -> Result<watchface::PushOutcome, String> {
+    let mut mgr = state.inner().lock().await;
+    let session = mgr.session().map_err(|e| e.to_string())?;
+    let mut seq = mgr.seq();
+    let stream = mgr.stream_mut().map_err(|e| e.to_string())?;
+    // 读取表盘字节：Android 走 JNI（SAF 持久授权 URI 或路径），Linux 直接 fs::read
+    #[cfg(target_os = "android")]
+    let mut data = {
+        let name = bin_path.clone();
+        tokio::task::spawn_blocking(move || crate::ble::file_picker_android::read_bytes(&name))
+            .await
+            .map_err(|e| format!("读取表盘任务失败: {e}"))?
+            .map_err(|e| e.to_string())?
+    };
+    #[cfg(not(target_os = "android"))]
+    let mut data = std::fs::read(&bin_path).map_err(|e| format!("读取表盘文件失败: {e}"))?;
+    if let Some(id) = watchface_id {
+        watchface::replace_watchface_id(&mut data, &id).map_err(|e| e.to_string())?;
+    }
 
     let result = watchface::push(stream, &session, data, &mut seq, |sent, total| {
         let r = app.emit(

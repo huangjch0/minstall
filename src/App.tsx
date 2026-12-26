@@ -100,6 +100,8 @@ function App() {
   const [rememberAuthkey, setRememberAuthkey] = useState(false);
   const [binPath, setBinPath] = useState("");
   const [installKind, setInstallKind] = useState<InstallKind>("watchface");
+  const [originalWatchfaceId, setOriginalWatchfaceId] = useState("");
+  const [watchfaceId, setWatchfaceId] = useState("");
   const [storage, setStorage] = useState<StorageInfo | null>(null);
   const [progress, setProgress] = useState<Progress>({ sent: 0, total: 0 });
   const [logs, setLogs] = useState<string[]>([]);
@@ -125,6 +127,22 @@ function App() {
     setInstallKind(isQuickAppPath(picked) ? "quickapp" : "watchface");
     setLogsAuto((prev) => [...prev, `已选择文件: ${picked}`]);
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    setOriginalWatchfaceId("");
+    setWatchfaceId("");
+    if (!binPath || installKind !== "watchface") return;
+    void invoke<string>("inspect_watchface", { binPath }).then((id) => {
+      if (!cancelled) {
+        setOriginalWatchfaceId(id);
+        setWatchfaceId(id);
+      }
+    }).catch((reason) => {
+      if (!cancelled) setError(`读取表盘 ID 失败：${reason}`);
+    });
+    return () => { cancelled = true; };
+  }, [binPath, installKind]);
 
   // 日志自动滚到底
   useEffect(() => {
@@ -393,6 +411,7 @@ function App() {
           })
         : await invoke<"confirmed" | "transferred">("install_watchface", {
             binPath,
+            watchfaceId,
           });
       const name = binPath.split(/[\\/]/).pop();
       const label = installKind === "quickapp" ? "快应用" : "表盘";
@@ -692,10 +711,35 @@ function App() {
             </div>
           </div>
 
+          {installKind === "watchface" && binPath && (
+            <div className="field">
+              <label className="field__label" htmlFor="watchface-id">表盘 ID</label>
+              <input
+                id="watchface-id"
+                className="input input--mono"
+                value={watchfaceId}
+                onChange={(event) => setWatchfaceId(event.target.value)}
+                inputMode="numeric"
+                spellCheck={false}
+                placeholder="读取原表盘 ID 中…"
+              />
+              <p className="field__note">
+                {originalWatchfaceId
+                  ? `原始 ID：${originalWatchfaceId}；可改为 1–32 位数字，修改仅用于本次安装。`
+                  : "正在读取表盘文件中的原始 ID…"}
+              </p>
+            </div>
+          )}
+
           <div className="row">
             <button
               className="btn btn--primary btn--grow"
-              disabled={!binPath || busy}
+              disabled={
+                !binPath ||
+                busy ||
+                (installKind === "watchface" &&
+                  (!originalWatchfaceId || !/^\d{1,32}$/.test(watchfaceId)))
+              }
               onClick={doInstall}
             >
               {busy ? "安装中…" : installKind === "quickapp" ? "安装快应用" : "安装表盘"}

@@ -20,6 +20,7 @@ pub fn run() {
             commands::disconnect,
             commands::authenticate,
             commands::get_storage_info,
+            commands::inspect_watchface,
             commands::install_watchface,
             commands::install_quick_app,
             #[cfg(target_os = "linux")]

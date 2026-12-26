@@ -48,6 +48,19 @@ pub fn parse_watchface_id(data: &[u8]) -> Result<String, BleError> {
     Ok(id_str.to_string())
 }
 
+/// 替换表盘头部中的 ID（offset 0x28，最多 32 个 ASCII 数字）。
+pub fn replace_watchface_id(data: &mut [u8], id: &str) -> Result<(), BleError> {
+    if id.is_empty() || id.len() > 32 || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(BleError::FileError(
+            "表盘 id 必须为 1 到 32 位数字".into(),
+        ));
+    }
+    parse_watchface_id(data)?;
+    data[0x28..0x48].fill(0);
+    data[0x28..0x28 + id.len()].copy_from_slice(id.as_bytes());
+    Ok(())
+}
+
 /// 提取表盘名称（offset 0x68 起 null-terminated；0x68 处为 0xFFFFFFFF 时走 i18n 表；协议笔记 6 节）。
 pub fn parse_watchface_name(data: &[u8]) -> String {
     if data.len() < 0x7C {
@@ -767,6 +780,19 @@ mod tests {
             u32::from_le_bytes(with_crc[with_crc.len() - 4..].try_into().unwrap()),
             crc32(body)
         );
+    }
+
+    #[test]
+    fn replace_watchface_id_updates_header_and_validates_input() {
+        let mut data = vec![0u8; 0x100];
+        data[0] = 0x5A;
+        data[1] = 0xA5;
+        data[0x28..0x2E].copy_from_slice(b"12345\0");
+        replace_watchface_id(&mut data, "908172").unwrap();
+        assert_eq!(parse_watchface_id(&data).unwrap(), "908172");
+        assert!(replace_watchface_id(&mut data, "").is_err());
+        assert!(replace_watchface_id(&mut data, "12x").is_err());
+        assert!(replace_watchface_id(&mut data, &"1".repeat(33)).is_err());
     }
 
     #[test]
