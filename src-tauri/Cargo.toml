@@ -53,3 +53,7 @@ zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rus
 jni = "0.21"
 libc = "0.2"
 
+# Release 构建剥离符号表与调试信息：否则 Android .so 会带上百 MB 的
+# .debug_* 段（v0.2.0 线上 APK 达 140MB 即源于此）。
+[profile.release]
+strip = "symbols"
