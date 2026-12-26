@@ -12,6 +12,14 @@ type PickerResult =
   | { status: "cancelled" }
   | { status: "error"; message: string };
 
+type InstallFileInfo = {
+  kind: InstallKind;
+  watchfaceId: string | null;
+  package: string | null;
+  name: string | null;
+  versionName: string | null;
+};
+
 type Screen = "connect" | "install";
 type InstallKind = "watchface" | "quickapp";
 type WatchState = "idle" | "busy" | "progress" | "ok" | "error";
@@ -102,6 +110,8 @@ function App() {
   const [installKind, setInstallKind] = useState<InstallKind>("watchface");
   const [originalWatchfaceId, setOriginalWatchfaceId] = useState("");
   const [watchfaceId, setWatchfaceId] = useState("");
+  const [watchfaceInspected, setWatchfaceInspected] = useState(false);
+  const [quickAppInfo, setQuickAppInfo] = useState<InstallFileInfo | null>(null);
   const [storage, setStorage] = useState<StorageInfo | null>(null);
   const [progress, setProgress] = useState<Progress>({ sent: 0, total: 0 });
   const [logs, setLogs] = useState<string[]>([]);
@@ -128,21 +138,44 @@ function App() {
     setLogsAuto((prev) => [...prev, `已选择文件: ${picked}`]);
   };
 
+  // 按文件内容识别类型：表盘读 ID，快应用读 manifest。
+  // 应用包没有表盘 magic / 表盘 ID 是正常情况，不能只靠扩展名判断后按表盘报错。
   useEffect(() => {
     let cancelled = false;
     setOriginalWatchfaceId("");
     setWatchfaceId("");
-    if (!binPath || installKind !== "watchface") return;
-    void invoke<string>("inspect_watchface", { binPath }).then((id) => {
-      if (!cancelled) {
-        setOriginalWatchfaceId(id);
-        setWatchfaceId(id);
-      }
-    }).catch((reason) => {
-      if (!cancelled) setError(`读取表盘 ID 失败：${reason}`);
-    });
-    return () => { cancelled = true; };
-  }, [binPath, installKind]);
+    setWatchfaceInspected(false);
+    setQuickAppInfo(null);
+    if (!binPath) return;
+    const timer = window.setTimeout(() => {
+      void invoke<InstallFileInfo>("inspect_install_file", { path: binPath })
+        .then((info) => {
+          if (cancelled) return;
+          setInstallKind(info.kind);
+          setError(null);
+          if (info.kind === "watchface") {
+            setWatchfaceInspected(true);
+            setOriginalWatchfaceId(info.watchfaceId ?? "");
+            setWatchfaceId(info.watchfaceId ?? "");
+          } else {
+            setQuickAppInfo(info);
+            setLogsAuto((prev) => [
+              ...prev,
+              `已识别为快应用: ${info.name ?? info.package ?? ""}` +
+                (info.versionName ? ` v${info.versionName}` : "") +
+                (info.package ? ` (${info.package})` : ""),
+            ]);
+          }
+        })
+        .catch((reason) => {
+          if (!cancelled) setError(`识别安装文件失败：${reason}`);
+        });
+    }, 400);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [binPath]);
 
   // 日志自动滚到底
   useEffect(() => {
@@ -721,14 +754,28 @@ function App() {
                 onChange={(event) => setWatchfaceId(event.target.value)}
                 inputMode="numeric"
                 spellCheck={false}
-                placeholder="读取原表盘 ID 中…"
+                placeholder={
+                  watchfaceInspected && !originalWatchfaceId
+                    ? "请输入表盘 ID"
+                    : "读取原表盘 ID 中…"
+                }
               />
               <p className="field__note">
                 {originalWatchfaceId
                   ? `原始 ID：${originalWatchfaceId}；可改为 1–32 位数字，修改仅用于本次安装。`
-                  : "正在读取表盘文件中的原始 ID…"}
+                  : watchfaceInspected
+                    ? "原表盘未带 ID，请输入要使用的表盘 ID（1–32 位数字），仅用于本次安装。"
+                    : "正在读取表盘文件中的原始 ID…"}
               </p>
             </div>
+          )}
+
+          {installKind === "quickapp" && quickAppInfo && (
+            <p className="field__note">
+              快应用：{quickAppInfo.name ?? quickAppInfo.package}
+              {quickAppInfo.versionName ? ` v${quickAppInfo.versionName}` : ""}
+              {quickAppInfo.package ? `（${quickAppInfo.package}）` : ""}
+            </p>
           )}
 
           <div className="row">
@@ -738,7 +785,7 @@ function App() {
                 !binPath ||
                 busy ||
                 (installKind === "watchface" &&
-                  (!originalWatchfaceId || !/^\d{1,32}$/.test(watchfaceId)))
+                  (!watchfaceInspected || !/^\d{1,32}$/.test(watchfaceId)))
               }
               onClick={doInstall}
             >

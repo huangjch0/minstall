@@ -10,7 +10,7 @@ use tokio::sync::Mutex;
 
 use crate::ble::connection::Manager;
 use crate::ble::scanner;
-use crate::protocol::{auth, quickapp, watchface};
+use crate::protocol::{auth, install_file, quickapp, watchface};
 
 pub type SharedManager = Arc<Mutex<Manager>>;
 
@@ -141,19 +141,60 @@ pub async fn clear_saved_authkey() -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-pub async fn inspect_watchface(bin_path: String) -> Result<String, String> {
+/// 读取安装文件字节：Android 走 JNI（SAF 持久授权 URI 或路径），Linux 直接 fs::read。
+async fn read_install_bytes(path: &str, label: &str) -> Result<Vec<u8>, String> {
     #[cfg(target_os = "android")]
-    let data = {
-        let name = bin_path;
+    {
+        let name = path.to_string();
+        let label = label.to_string();
         tokio::task::spawn_blocking(move || crate::ble::file_picker_android::read_bytes(&name))
             .await
-            .map_err(|e| format!("读取表盘任务失败: {e}"))?
-            .map_err(|e| e.to_string())?
-    };
+            .map_err(|e| format!("读取{label}任务失败: {e}"))?
+            .map_err(|e| e.to_string())
+    }
     #[cfg(not(target_os = "android"))]
-    let data = std::fs::read(&bin_path).map_err(|e| format!("读取表盘文件失败: {e}"))?;
-    watchface::parse_watchface_id(&data).map_err(|e| e.to_string())
+    {
+        std::fs::read(path).map_err(|e| format!("读取{label}文件失败: {e}"))
+    }
+}
+
+/// 安装文件识别结果（供前端决定走表盘还是快应用安装流程）。
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallFileInfo {
+    /// "watchface" 或 "quickapp"
+    pub kind: String,
+    /// 表盘原始 ID；快应用为 None（应用没有表盘 ID）。
+    pub watchface_id: Option<String>,
+    /// 快应用包名；表盘为 None。
+    pub package: Option<String>,
+    /// 快应用名称；表盘为 None。
+    pub name: Option<String>,
+    /// 快应用版本名；表盘为 None。
+    pub version_name: Option<String>,
+}
+
+/// 按内容识别安装文件：表盘读 ID，快应用读 manifest。
+/// 应用包不带表盘 magic 是正常情况，不能按表盘报错。
+#[tauri::command]
+pub async fn inspect_install_file(path: String) -> Result<InstallFileInfo, String> {
+    let data = read_install_bytes(&path, "安装").await?;
+    match install_file::classify(&data).map_err(|e| e.to_string())? {
+        install_file::InstallFile::Watchface { id } => Ok(InstallFileInfo {
+            kind: "watchface".into(),
+            watchface_id: Some(id),
+            package: None,
+            name: None,
+            version_name: None,
+        }),
+        install_file::InstallFile::QuickApp { info } => Ok(InstallFileInfo {
+            kind: "quickapp".into(),
+            watchface_id: None,
+            package: Some(info.package),
+            name: Some(info.name),
+            version_name: Some(info.version_name),
+        }),
+    }
 }
 
 #[tauri::command]
@@ -167,17 +208,7 @@ pub async fn install_watchface(
     let session = mgr.session().map_err(|e| e.to_string())?;
     let mut seq = mgr.seq();
     let stream = mgr.stream_mut().map_err(|e| e.to_string())?;
-    // 读取表盘字节：Android 走 JNI（SAF 持久授权 URI 或路径），Linux 直接 fs::read
-    #[cfg(target_os = "android")]
-    let mut data = {
-        let name = bin_path.clone();
-        tokio::task::spawn_blocking(move || crate::ble::file_picker_android::read_bytes(&name))
-            .await
-            .map_err(|e| format!("读取表盘任务失败: {e}"))?
-            .map_err(|e| e.to_string())?
-    };
-    #[cfg(not(target_os = "android"))]
-    let mut data = std::fs::read(&bin_path).map_err(|e| format!("读取表盘文件失败: {e}"))?;
+    let mut data = read_install_bytes(&bin_path, "表盘").await?;
     if let Some(id) = watchface_id {
         watchface::replace_watchface_id(&mut data, &id).map_err(|e| e.to_string())?;
     }
@@ -207,16 +238,7 @@ pub async fn install_quick_app(
     let session = mgr.session().map_err(|e| e.to_string())?;
     let mut seq = mgr.seq();
     let stream = mgr.stream_mut().map_err(|e| e.to_string())?;
-    #[cfg(target_os = "android")]
-    let data = {
-        let name = rpk_path.clone();
-        tokio::task::spawn_blocking(move || crate::ble::file_picker_android::read_bytes(&name))
-            .await
-            .map_err(|e| format!("读取快应用任务失败: {e}"))?
-            .map_err(|e| e.to_string())?
-    };
-    #[cfg(not(target_os = "android"))]
-    let data = std::fs::read(&rpk_path).map_err(|e| format!("读取快应用文件失败: {e}"))?;
+    let data = read_install_bytes(&rpk_path, "快应用").await?;
 
     let result = quickapp::push(stream, &session, data, &mut seq, |sent, total| {
         let r = app.emit(
